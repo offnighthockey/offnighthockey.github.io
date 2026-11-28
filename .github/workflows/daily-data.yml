@@ -1,0 +1,42 @@
+# Refreshes data/ every morning in season from the NHL's public feeds, so the site never waits on anyone's computer.
+# About 8:40 AM Eastern (9:40 in daylight time). A failed run changes nothing: yesterday's data stays up.
+name: Daily data
+on:
+  schedule:
+    - cron: "37 13 * 1-4,10-12 *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+concurrency: daily-data
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: America/New_York
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Refresh
+        run: |
+          mkdir -p site/offnighthockey/public products/hockey
+          ln -s "$PWD/data" site/offnighthockey/public/data
+          ln -s "$PWD/data/receipts.json" products/hockey/receipts.json
+          python scripts/hockey/receipts.py test
+          python scripts/hockey/site_data.py "$(python -c 'from datetime import date, timedelta; d = date.today(); print(d - timedelta(d.weekday()))')"
+          python scripts/hockey/receipts.py grade || echo "::warning::Receipts grading failed"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          if git diff --cached --quiet; then echo "No change"; exit 0; fi
+          git commit -m "Daily data $(date +%F)"
+          git pull --rebase
+          git push
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" || echo "::warning::Pages build request refused; the push may already have started one"
