@@ -16,8 +16,8 @@ jobs:
     env:
       TZ: America/New_York
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Refresh
@@ -26,8 +26,9 @@ jobs:
           ln -s "$PWD/data" site/offnighthockey/public/data
           ln -s "$PWD/data/receipts.json" products/hockey/receipts.json
           python scripts/hockey/receipts.py test
-          python scripts/hockey/site_data.py "$(python -c 'from datetime import date, timedelta; d = date.today(); print(d - timedelta(d.weekday()))')"
+          python scripts/hockey/site_data.py "$(python -c 'from datetime import date, timedelta; d = date.today(); print(d - timedelta(d.weekday()))')" --no-lines
           python scripts/hockey/receipts.py grade || echo "::warning::Receipts grading failed"
+          date +'{"at":"%FT%T%:z"}' > data/refreshed.json
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -35,7 +36,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data
-          if git diff --cached --quiet; then echo "No change"; exit 0; fi
           git commit -m "Daily data $(date +%F)"
           git pull --rebase
           git push
