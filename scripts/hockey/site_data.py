@@ -126,6 +126,21 @@ def df_lines(rosters, people):
     print(f"  Daily Faceoff lines: {got} of {len(rosters)} teams")
 
 
+def add_lines(rosters, people, fetch=True):
+    """Today's lines where we can read them. A team without them keeps its last ones for a week, which beats guessing from ice time.
+    Daily Faceoff refuses GitHub's servers (403, 2026-11-28), so the scheduled run passes --no-lines and daily.py adds them from home."""
+    old = json.loads((OUT / "teams.json").read_text(encoding="utf-8"))["teams"] if (OUT / "teams.json").exists() else {}
+    if fetch:
+        try:
+            df_lines(rosters, people)
+        except Exception as err:   # their site being down must never stop the daily refresh
+            print(f"  warning: Daily Faceoff lines unavailable ({err})")
+    for t, v in rosters.items():
+        last = (old.get(t) or {}).get("lines")
+        if "lines" not in v and last and last["at"] >= str(date.today() - timedelta(days=7)):
+            v["lines"] = last
+
+
 def team_games(teams, today):
     """Games left and played per team, plus the whole regular season as [date, away, home] (one row per game), from each club's schedule."""
     out, season = {}, {}
@@ -236,15 +251,7 @@ if __name__ == "__main__":
     (OUT / "players.json").write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
     rosters = team_rosters(data["teams"])
     assert len(rosters) == 32 and all(len(v["roster"]) >= 18 for v in rosters.values()), "every club should list a full roster"
-    try:
-        df_lines(rosters, data["skaters"] + data["goalies"])
-    except Exception as err:   # their site being down must never stop the daily refresh
-        print(f"  warning: Daily Faceoff lines unavailable ({err})")
-    old = json.loads((OUT / "teams.json").read_text(encoding="utf-8"))["teams"] if (OUT / "teams.json").exists() else {}
-    for t, v in rosters.items():   # a team we couldn't read today keeps its last lines for a week, which beats guessing from ice time
-        last = (old.get(t) or {}).get("lines")
-        if "lines" not in v and last and last["at"] >= str(date.today() - timedelta(days=7)):
-            v["lines"] = last
+    add_lines(rosters, data["skaters"] + data["goalies"], fetch="--no-lines" not in sys.argv)
     (OUT / "teams.json").write_text(json.dumps({"updated": data["updated"], "teams": rosters}, separators=(",", ":")), encoding="utf-8")
     week_file = ROOT / "products" / "hockey" / monday / "data.json"
     if week_file.exists():                            # the daily run keeps whatever week file Sunday's build wrote
