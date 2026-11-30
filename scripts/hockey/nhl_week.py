@@ -4,7 +4,7 @@
 
 Writes products/hockey/<monday>/data.md (the one-page sheet for the Monday picks) and data.json (for the video).
 Sources: api-web.nhle.com (schedule) and api.nhle.com/stats (player stats). Facts only; never MoneyPuck (non-commercial).
-"Likely on waivers" = outside the top 150 skaters in season points; rostered % isn't public, so the picks get checked against a real league.
+"Likely on waivers" = outside the top 150 skaters and top 45 defensemen in points, this season and the two before (likely_rostered); rostered % isn't public, so the picks get checked against a real league.
 """
 import json
 import sys
@@ -95,6 +95,17 @@ def by_player(rows):
     return out
 
 
+def likely_rostered(season):
+    """Player ids never called waiver adds: the top 150 skaters and top 45 defensemen in points, this season or the two before
+    (a star back from a lost year, or a defenseman with fewer points, is still on somebody's team)."""
+    y, ids = int(SEASON[:4]), set()
+    past = [by_player(stats("skater", "summary", f"seasonId={y - k}{y - k + 1} and gameTypeId=2", "points", season=True)) for k in (1, 2)]
+    for rows in (season, *past):
+        ranked = sorted(rows, key=lambda pid: -rows[pid]["points"])
+        ids.update(ranked[:150] + [pid for pid in ranked if rows[pid]["positionCode"] == "D"][:45])
+    return ids
+
+
 def schedule(monday):
     days = get(f"https://api-web.nhle.com/v1/schedule/{monday}")["gameWeek"]
     games, light, names, per_day = {}, {}, {}, []
@@ -130,7 +141,7 @@ def build(monday):
     goalies = by_player(stats("goalie", "summary", season, "gamesStarted", season=True)).values()
     by_team_goalie = {g["playerId"]: (g.get("teamAbbrevs") or "").split(",")[-1] for g in goalies}
 
-    top = {pid for pid, _ in sorted(s_sum.items(), key=lambda kv: -kv[1]["points"])[:150]}
+    top = likely_rostered(s_sum)
     model = site_model()
     out = {pid for pid, (_, o) in model.items() if o}
     print(f"  site model: {len(model)} players, {len(out)} out (left off every list)")
@@ -185,12 +196,14 @@ def build(monday):
     data["points_rule"] = ", ".join(f"{k} {v:g}" for k, v in POINTS.items())
     # the two lightest nights get their own "Tonight" Short: who's playing, the best likely-available skaters and goalies on those teams
     data["tonight"] = []
+    last_g = by_player(stats("goalie", "summary", f"seasonId={int(SEASON[:4]) - 1}{SEASON[:4]} and gameTypeId=2", "wins", season=True)).values()
+    starred = {g["playerId"] for pool in (goalies, last_g) for g in sorted(pool, key=lambda g: -g["wins"])[:24]}   # on somebody's team, so not a streamer
     for day, n in sorted((x for x in per_day if x[1] <= LIGHT), key=lambda x: (x[1], x[0]))[:2]:
         teams = sorted(t for t, ds in games.items() if day in ds)
         est = lambda p: p["fp"] if p["val"] is None else p["val"]   # the site's per-game value, so the Short and the site agree
         sk = sorted((p for p in rows if p["team"] in teams), key=lambda p: -est(p))[:4]
-        gl = sorted((g for g in goalies if (g.get("teamAbbrevs") or "").split(",")[-1] in teams and g["gamesStarted"] >= 5
-                     and g["playerId"] not in out), key=lambda g: -(g["savePct"] or 0))[:2]
+        gl = sorted((g for g in goalies if (g.get("teamAbbrevs") or "").split(",")[-1] in teams and g["gamesStarted"] >= 10
+                     and (g["savePct"] or 0) >= .9 and g["playerId"] not in out | starred), key=lambda g: -(g["savePct"] or 0))[:2]
         data["tonight"].append(dict(
             date=day, games=n, teams=teams,
             skaters=[dict(name=p["name"], team=p["team"], pos=p["pos"], fp=round(est(p), 2), pts=p["pts"], gp=p["gp"]) for p in sk],
@@ -202,8 +215,8 @@ def sheet(d):
     flag = lambda p: f" **{p['games']}G**" if p["games"] >= 4 else (" (2G)" if p["games"] <= 2 else "")
     days = ", ".join(f"{date.fromisoformat(x).strftime('%a')} {n}" for x, n in d["per_day"])
     out = [f"# Fantasy hockey data sheet: {d['week'][0]} to {d['week'][1]}", "",
-           f"Recent form = last {RECENT_DAYS} days ({d['window'][0]} to {d['window'][1]}). Players listed are outside the top 150 "
-           "in season points, so they're likely on waivers; check your league. **4G** = team plays 4 games this week.", "",
+           f"Recent form = last {RECENT_DAYS} days ({d['window'][0]} to {d['window'][1]}). Players listed are outside the top 150 (and top 45 defensemen) "
+           "in points this season and the two before, so they're likely on waivers; check your league. **4G** = team plays 4 games this week.", "",
            "## Schedule", f"- Games per night: {days} (7 or fewer = light night)",
            f"- **4-game teams:** {', '.join(d['four'])}", f"- **2-game teams:** {', '.join(d['two']) or 'none'}",
            f"- **Most light-night games:** {', '.join(f'{t} {n}' for t, n in d['light_leaders'][:8])}", ""]
